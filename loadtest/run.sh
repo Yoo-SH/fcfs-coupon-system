@@ -11,6 +11,9 @@ METRIC=http://localhost:8080/actuator/metrics/hikaricp.connections.pending
 
 sql() { docker compose exec -T postgres psql -U coupon -d coupon -v ON_ERROR_STOP=1 "$@"; }
 
+# 직전 실행이 쓴 포트가 아직 정리 중(TIME_WAIT)이면 새 접속을 못 열어 실패가 섞인다. 비워질 때까지 기다린다
+until [ "$(netstat -an -p tcp | grep -c TIME_WAIT)" -lt 200 ]; do sleep 2; done
+
 sql -q <<SQL
 TRUNCATE coupon_issuances RESTART IDENTITY;
 INSERT INTO coupons (id, remaining_quantity) VALUES (1, $STOCK)
