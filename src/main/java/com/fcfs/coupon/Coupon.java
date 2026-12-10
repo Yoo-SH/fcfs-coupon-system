@@ -15,12 +15,4 @@ public class Coupon {
 
 	protected Coupon() {
 	}
-
-	public boolean isSoldOut() {
-		return remainingQuantity <= 0;
-	}
-
-	public void decrease() {
-		remainingQuantity--;
-	}
 }
