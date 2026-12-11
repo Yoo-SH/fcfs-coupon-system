@@ -61,6 +61,7 @@ p99는 전체 요청 중 99%가 그 시간 안에 끝났다는 뜻이다. 평균
 | 1-2 | 조건부 UPDATE + UNIQUE | 합격 | 559ms (중앙값) | 합격 | [1-2-조건부UPDATE](docs/load-test/1차/1-2-조건부UPDATE.md) |
 | 2-0 | Redis 명령을 따로 호출 | 실패 (100개가 110~200건 발급) | 214ms (중앙값) | 실패 | [2-0-명령따로호출](docs/load-test/2차/2-0-명령따로호출.md) |
 | 2-1 | Redis Lua Script | 합격 | 128ms (중앙값, 예열 3회) | 합격 | [2-1-LuaScript](docs/load-test/2차/2-1-LuaScript.md) |
+| 3-0 | Redis로 가려내고 DB에 저장 | 평소에는 합격, DB가 저장을 거절하면 실패 (Redis 100명, DB 90건) | 239ms (중앙값, 예열 3회) | 실패 | [3-0-Redis선별후DB저장](docs/load-test/3차/3-0-Redis선별후DB저장.md) |
 
 p99는 예열 조건이 같아야 비교할 수 있다. 1-2를 예열 3회로 다시 재니 489ms였고, 같은 조건의 2-1은
 128ms였다.
