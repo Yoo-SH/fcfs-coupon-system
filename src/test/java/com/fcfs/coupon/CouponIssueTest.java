@@ -11,7 +11,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -98,7 +97,6 @@ class CouponIssueTest {
 				e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
 	}
 
-	@Disabled("2-0 은 일부러 동시성 처리를 넣지 않은 단계라 실패한다. 2-1(Lua Script)에서 다시 켠다")
 	@Test
 	void 서로_다른_300명이_동시에_요청해도_정확히_100장만_나간다() throws Exception {
 		List<HttpStatus> results = runConcurrently(300, i -> (long) i);
@@ -109,7 +107,6 @@ class CouponIssueTest {
 		assertThat(issuedCount()).isEqualTo(100);
 	}
 
-	@Disabled("2-0 은 일부러 동시성 처리를 넣지 않은 단계라 실패한다. 2-1(Lua Script)에서 다시 켠다")
 	@Test
 	void 한_사용자가_동시에_여러_번_요청해도_한_장만_나가고_재고는_한_장만_줄어든다() throws Exception {
 		List<HttpStatus> results = runConcurrently(50, i -> 7L);
