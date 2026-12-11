@@ -11,7 +11,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -19,12 +21,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
-// 조건부 UPDATE 와 UNIQUE 의 동작은 DB 마다 달라서, 운영과 같은 PostgreSQL 을 컨테이너로 띄워 검증한다
+// 2차는 발급을 Redis 만으로 처리한다. 가짜 대신 실제 Redis 를 컨테이너로 띄워 검증한다
 @Testcontainers
 @SpringBootTest
 class CouponIssueTest {
@@ -34,18 +35,22 @@ class CouponIssueTest {
 	// @ServiceConnection: 컨테이너가 뜬 주소·계정으로 DB 접속 설정을 자동으로 바꿔 준다 (포트가 매번 달라서 필요)
 	@Container
 	@ServiceConnection
-	static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17");
+	static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17"); // 발급에는 안 쓰지만 앱이 뜨려면 DB 연결이 필요하다
+
+	// name = "redis": 전용 클래스가 없는 일반 컨테이너라서, 이게 Redis 라는 걸 이름으로 알려 줘야 접속 설정이 잡힌다
+	@Container
+	@ServiceConnection(name = "redis")
+	static GenericContainer<?> redisContainer = new GenericContainer<>("redis:8").withExposedPorts(6379);
 
 	@Autowired
 	CouponController controller;
 
 	@Autowired
-	JdbcTemplate jdbc;
+	StringRedisTemplate redis;
 
 	@BeforeEach
 	void resetStock() {
-		jdbc.update("TRUNCATE coupon_issuances RESTART IDENTITY");
-		jdbc.update("DELETE FROM coupons");
+		redis.delete(redis.keys("coupon:*"));
 		setStock(100);
 	}
 
@@ -88,10 +93,12 @@ class CouponIssueTest {
 	}
 
 	@Test
-	void 없는_쿠폰은_재고_없음으로_거절한다() {
-		assertSoldOut(() -> controller.issue(999L, 1L));
+	void 재고가_준비되지_않은_쿠폰은_찾을_수_없다고_답한다() {
+		assertThatThrownBy(() -> controller.issue(999L, 1L)).isInstanceOfSatisfying(ResponseStatusException.class,
+				e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
 	}
 
+	@Disabled("2-0 은 일부러 동시성 처리를 넣지 않은 단계라 실패한다. 2-1(Lua Script)에서 다시 켠다")
 	@Test
 	void 서로_다른_300명이_동시에_요청해도_정확히_100장만_나간다() throws Exception {
 		List<HttpStatus> results = runConcurrently(300, i -> (long) i);
@@ -102,28 +109,16 @@ class CouponIssueTest {
 		assertThat(issuedCount()).isEqualTo(100);
 	}
 
+	@Disabled("2-0 은 일부러 동시성 처리를 넣지 않은 단계라 실패한다. 2-1(Lua Script)에서 다시 켠다")
 	@Test
 	void 한_사용자가_동시에_여러_번_요청해도_한_장만_나가고_재고는_한_장만_줄어든다() throws Exception {
 		List<HttpStatus> results = runConcurrently(50, i -> 7L);
 
 		assertThat(results).filteredOn(HttpStatus.CREATED::equals).hasSize(1);
 		assertThat(results).filteredOn(HttpStatus.OK::equals).hasSize(49);
-		// UNIQUE 에 걸려 취소된 요청의 차감이 되돌아갔는지가 핵심
+		// 같은 사용자의 동시 요청이 재고를 두 번 깎지 않았는지가 핵심
 		assertThat(remaining()).isEqualTo(99);
 		assertThat(issuedCount()).isEqualTo(1);
-	}
-
-	@Test
-	void 저장이_UNIQUE에_걸리면_이미_받음으로_답한다() {
-		// 동시 요청으로는 이 분기를 매번 밟는다는 보장이 없어서, 서비스가 실패하는 상황을 직접 만든다
-		CouponService failing = new CouponService(null, null) {
-			@Override
-			public boolean issue(Long couponId, Long userId) {
-				throw new DataIntegrityViolationException("duplicate key");
-			}
-		};
-
-		assertThat(new CouponController(failing).issue(COUPON_ID, 1L).getStatusCode()).isEqualTo(HttpStatus.OK);
 	}
 
 	private List<HttpStatus> runConcurrently(int requests, java.util.function.IntFunction<Long> userIdOf)
@@ -155,15 +150,14 @@ class CouponIssueTest {
 	}
 
 	private void setStock(int quantity) {
-		jdbc.update("INSERT INTO coupons (id, remaining_quantity) VALUES (?, ?)"
-				+ " ON CONFLICT (id) DO UPDATE SET remaining_quantity = EXCLUDED.remaining_quantity", COUPON_ID, quantity);
+		redis.opsForValue().set("coupon:" + COUPON_ID + ":stock", String.valueOf(quantity));
 	}
 
 	private int remaining() {
-		return jdbc.queryForObject("SELECT remaining_quantity FROM coupons WHERE id = ?", Integer.class, COUPON_ID);
+		return Integer.parseInt(redis.opsForValue().get("coupon:" + COUPON_ID + ":stock"));
 	}
 
-	private int issuedCount() {
-		return jdbc.queryForObject("SELECT count(*) FROM coupon_issuances", Integer.class);
+	private long issuedCount() {
+		return redis.opsForSet().size("coupon:" + COUPON_ID + ":users");
 	}
 }
