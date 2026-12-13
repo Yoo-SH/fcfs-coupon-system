@@ -13,7 +13,6 @@ import java.util.function.IntFunction;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -23,6 +22,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -143,7 +143,6 @@ class CouponIssueTest {
 		assertThat(dbIssued()).isEqualTo(1);
 	}
 
-	@Disabled("3-0 은 DB 저장 실패를 되돌리지 않는 단계라 실패한다. 3-1(보상 처리)에서 켠다")
 	@Test
 	void DB가_저장을_거절하면_Redis의_명단과_DB의_발급_기록이_어긋나지_않는다() throws Exception {
 		setStock(100, 95);
@@ -152,6 +151,47 @@ class CouponIssueTest {
 
 		assertThat(dbIssued()).isEqualTo(95);
 		assertThat(redisIssued()).isEqualTo(dbIssued());
+	}
+
+	@Test
+	void DB가_거절한_요청은_Redis의_재고와_명단에서_되돌려진다() {
+		setStock(100, 0);
+
+		assertSoldOut(() -> controller.issue(COUPON_ID, 1L));
+
+		assertThat(redisRemaining()).isEqualTo(100);
+		assertThat(redisIssued()).isZero();
+	}
+
+	@Test
+	void DB_저장_중에_오류가_나면_Redis와_DB를_모두_요청_전으로_되돌린다() {
+		// 발급 기록 테이블을 잠시 치워서, 재고 차감 뒤 저장 단계에서 실제 DB 오류가 나게 한다
+		jdbc.execute("ALTER TABLE coupon_issuances RENAME TO coupon_issuances_away");
+		try {
+			assertThatThrownBy(() -> controller.issue(COUPON_ID, 1L)).isInstanceOf(DataAccessException.class);
+		}
+		finally {
+			jdbc.execute("ALTER TABLE coupon_issuances_away RENAME TO coupon_issuances");
+		}
+
+		assertThat(redisRemaining()).isEqualTo(100);
+		assertThat(redisIssued()).isZero();
+		// 같은 트랜잭션에서 먼저 줄였던 DB 재고도 취소됐는지
+		assertThat(dbRemaining()).isEqualTo(100);
+		assertThat(dbIssued()).isZero();
+	}
+
+	@Test
+	void Redis_명단에는_없지만_DB에_발급_기록이_있으면_이미_받음으로_답하고_재고만_되돌린다() {
+		// Redis 가 재시작되어 명단을 잃은 상황을 흉내 낸다
+		jdbc.update("INSERT INTO coupon_issuances (coupon_id, user_id) VALUES (?, ?)", COUPON_ID, 1L);
+
+		assertThat(controller.issue(COUPON_ID, 1L).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+		assertThat(redisRemaining()).isEqualTo(100);
+		assertThat(redisIssued()).isEqualTo(1);
+		assertThat(dbRemaining()).isEqualTo(100);
+		assertThat(dbIssued()).isEqualTo(1);
 	}
 
 	private List<HttpStatus> runConcurrently(int requests, IntFunction<Long> userIdOf) throws Exception {
